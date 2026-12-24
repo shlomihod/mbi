@@ -164,6 +164,31 @@ class TestMarginalOracles(unittest.TestCase):
     self.assertEqual(ans.domain.attributes, query_clique)
 
   @parameterized.expand(itertools.product(_CLIQUE_SETS, _ALL_CLIQUES))
+  def test_variable_elimination_numpy(self, model_cliques, query_clique):
+    theta = CliqueVector.random(_DOMAIN, model_cliques)
+    expected = marginal_oracles.variable_elimination(theta, query_clique, 10)
+    ans = marginal_oracles.variable_elimination_numpy(theta, query_clique, 10)
+    self.assertEqual(ans.domain, expected.domain)
+    self.assertEqual(ans.values.dtype, expected.values.dtype)
+    np.testing.assert_allclose(ans.values, expected.values, rtol=1e-4)
+
+  def test_variable_elimination_numpy_inf(self):
+    theta = CliqueVector.random(_DOMAIN, [("a", "b"), ("b", "c")])
+    # No record has b = 1, nor a = 0 with b = 0.
+    values = theta["a", "b"].values.at[:, 1].set(-np.inf).at[0, 0].set(-np.inf)
+    theta.tables["a", "b"] = Factor(theta["a", "b"].domain, values)
+    expected = marginal_oracles.variable_elimination(theta, ("a", "c"), 10)
+    ans = marginal_oracles.variable_elimination_numpy(theta, ("a", "c"), 10)
+    np.testing.assert_allclose(ans.values, expected.values, rtol=1e-4)
+
+  def test_variable_elimination_numpy_max_cells(self):
+    theta = CliqueVector.random(_DOMAIN, [("a", "b"), ("b", "c")])
+    ve = marginal_oracles.variable_elimination_numpy
+    # Summing b out visits 2 * 3 * 4 cells; the marginal has 2 * 4.
+    self.assertIsNotNone(ve(theta, ("a", "c"), max_cells=32))
+    self.assertIsNone(ve(theta, ("a", "c"), max_cells=31))
+
+  @parameterized.expand(itertools.product(_CLIQUE_SETS, _ALL_CLIQUES))
   def test_variable_elimination_evidence(self, model_cliques, query_clique):
     theta = CliqueVector.random(_DOMAIN, model_cliques)
     evidence_attr = _DOMAIN.attributes[0]

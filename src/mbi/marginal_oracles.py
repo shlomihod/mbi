@@ -29,6 +29,7 @@ from typing import Protocol
 import jax
 import jax.numpy as jnp
 import networkx as nx
+import numpy as np
 
 from . import junction_tree
 from ._future import RobustFuture
@@ -671,6 +672,77 @@ def variable_elimination(
   zero = Factor(Domain([], []), jnp.asarray(0.0))
   unnormalized = sum(psi.values(), start=zero).expand(newdom)
   return unnormalized.normalize(total, log=True).exp().project(clique)
+
+
+def _logsumexp(values: np.ndarray, axis: int) -> np.ndarray:
+  """Log-sum-exp along one axis in NumPy, where ``-inf`` stands for zero."""
+  peak = values.max(axis=axis, keepdims=True)
+  peak = np.where(np.isfinite(peak), peak, 0.0)
+  with np.errstate(divide="ignore"):
+    sums = np.log(np.exp(values - peak).sum(axis=axis))
+  return sums + peak.squeeze(axis)
+
+
+def variable_elimination_numpy(
+    potentials: CliqueVector,
+    clique: Clique,
+    total: float = 1.0,
+    *,
+    max_cells: float = math.inf,
+) -> Factor | None:
+  """Compute what ``variable_elimination`` does in NumPy, without compiling.
+
+  ``variable_elimination`` compiles one program for each clique and model
+  structure, which takes far longer than the computation itself when the
+  factors are small and the program is not used again.  Mechanisms such as
+  AIM, which project every candidate clique onto a model whose structure
+  changes at each round, are in that case.
+
+  Args:
+      potentials: The (log-space) potentials of a Graphical Model.
+      clique: The subset of attributes whose marginal you want.
+      total: The normalization factor.
+      max_cells: The most cells that the elimination may visit.
+
+  Returns:
+      The marginal, or None if the elimination would visit more cells than
+      ``max_cells``.
+  """
+  clique = tuple(clique)
+  domain = potentials.active_domain
+  cliques = [factor.domain.attributes for factor in potentials.tables.values()]
+  order, cost = junction_tree.greedy_order(
+      domain, cliques + [clique], elim=domain.invert(clique)
+  )
+  newdom = potentials.domain.project(clique)
+  if cost + newdom.size() > max_cells:
+    return None
+
+  def add(factors, attrs):
+    """Sums factors over the cells of attrs, broadcasting absent attributes."""
+    ans = np.zeros(potentials.domain.project(attrs).shape)
+    for names, values in factors:
+      axes = sorted(range(len(names)), key=lambda i: attrs.index(names[i]))
+      shape = [n if a in names else 1 for a, n in zip(attrs, ans.shape)]
+      ans += values.transpose(axes).reshape(shape)
+    return ans
+
+  psi = [
+      (names, np.asarray(factor.values, dtype=float))
+      for names, factor in zip(cliques, potentials.tables.values())
+  ]
+  for z in order:
+    used = [factor for factor in psi if z in factor[0]]
+    psi = [factor for factor in psi if z not in factor[0]]
+    attrs = tuple(dict.fromkeys(a for names, _ in used for a in names))
+    summed = _logsumexp(add(used, attrs), attrs.index(z))
+    psi.append((tuple(a for a in attrs if a != z), summed))
+
+  log_values = add(psi, clique)
+  values = np.exp(log_values - log_values.max())
+  values *= total / values.sum()
+  dtype = jnp.result_type(float, *jax.tree.leaves(potentials))
+  return Factor(newdom, jnp.asarray(values, dtype=dtype))
 
 
 def precompile_bulk_variable_elimination(

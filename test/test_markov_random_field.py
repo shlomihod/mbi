@@ -1,4 +1,7 @@
 import unittest
+from unittest import mock
+
+import jax
 import numpy as np
 from mbi import (
     Constraint,
@@ -206,6 +209,34 @@ class TestSyntheticDataComprehensive(unittest.TestCase):
     domain = Domain(["A", "B", "C", "D", "E"], [2, 2, 2, 2, 2])
     cliques = [("A", "B"), ("B", "C", "D"), ("C", "D", "E", "A")]  # Loop
     self._test_model_structure(domain, cliques)
+
+
+class TestProject(unittest.TestCase):
+
+  def _model(self):
+    domain = Domain(["A", "B", "C"], [2, 3, 4])
+    return _create_random_model(domain, [("A", "B"), ("B", "C")], 100)
+
+  def test_small_marginal_compiles_nothing(self):
+    model = self._model()
+    with mock.patch.object(marginal_oracles, "variable_elimination") as ve:
+      marginal = model.project(("A", "C"))
+    ve.assert_not_called()
+    expected = marginal_oracles.variable_elimination(
+        model.potentials, ("A", "C"), model.total
+    )
+    np.testing.assert_allclose(marginal.values, expected.values, rtol=1e-4)
+
+  def test_project_inside_jit(self):
+    model = self._model()
+
+    @jax.jit
+    def project(potentials):
+      return model.replace(potentials=potentials).project(("A", "C")).values
+
+    np.testing.assert_allclose(
+        project(model.potentials), model.project(("A", "C")).values, rtol=1e-4
+    )
 
 
 class TestSyntheticDataConstraints(unittest.TestCase):

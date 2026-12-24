@@ -10,6 +10,7 @@ generating synthetic data.
 from collections.abc import Sequence
 
 import chex
+import jax
 import numpy as np
 from jax.typing import ArrayLike
 
@@ -21,6 +22,10 @@ from .dataset import Dataset
 from .domain import Attribute
 from .domain import Domain
 from .factor import Factor
+
+# The most cells that ``project`` visits in NumPy.  Below it, NumPy takes less
+# time than compiling a program for one marginal, which is about 0.3 seconds.
+_MAX_NUMPY_CELLS = 10**6
 
 
 @chex.dataclass(frozen=True, kw_only=False)
@@ -56,9 +61,16 @@ class MarkovRandomField:
     attrs = tuple(attrs)
     if self.marginals.supports(attrs):
       return self.marginals.project(attrs)
-    return marginal_oracles.variable_elimination(
-        self.potentials, attrs, float(self.total)  # pyrefly: ignore[bad-argument-type]
-    )
+    total = float(self.total)  # pyrefly: ignore[bad-argument-type]
+    # Inside a jitted function the potentials have no values for NumPy to read.
+    leaves = jax.tree.leaves(self.potentials)
+    if not any(isinstance(leaf, jax.core.Tracer) for leaf in leaves):
+      marginal = marginal_oracles.variable_elimination_numpy(
+          self.potentials, attrs, total, max_cells=_MAX_NUMPY_CELLS
+      )
+      if marginal is not None:
+        return marginal
+    return marginal_oracles.variable_elimination(self.potentials, attrs, total)
 
   def supports(self, attrs: Attribute | Sequence[Attribute]) -> bool:
     return self.marginals.domain.supports(attrs)
