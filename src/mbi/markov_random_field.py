@@ -23,9 +23,9 @@ from .domain import Attribute
 from .domain import Domain
 from .factor import Factor
 
-# The most cells that ``project`` visits in NumPy.  Below it, NumPy takes less
-# time than compiling a program for one marginal, which is about 0.3 seconds.
-_MAX_NUMPY_CELLS = 10**6
+# The most cells that ``project`` visits in NumPy.  Up to it, NumPy takes less
+# time on a CPU than compiling a program for one marginal, about 0.3 seconds.
+_MAX_NUMPY_CELLS = 2 * 10**7
 
 
 @chex.dataclass(frozen=True, kw_only=False)
